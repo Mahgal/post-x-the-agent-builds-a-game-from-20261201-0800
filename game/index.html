@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Star Catch — built from one prompt</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b1026; display: flex; align-items: center; justify-content: center; font-family: system-ui, sans-serif; }
+  #wrap { text-align: center; }
+  canvas { background: linear-gradient(#131a3a, #0b1026); border: 3px solid #2b3a7a; border-radius: 14px; box-shadow: 0 18px 50px rgba(0,0,0,.5); }
+  p { color: #aebadd; margin: 10px 0 0; font-size: 15px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="960" height="540"></canvas>
+  <p>Move with mouse or arrow keys. Catch stars, dodge nothing — just don't drop three.</p>
+</div>
+<script>
+"use strict";
+// Star Catch: a tiny browser game built from one prompt.
+// Catch falling stars in the basket. Golden stars are worth more.
+// Drop three stars and the round ends. 30 seconds on the clock.
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = canvas.width, H = canvas.height;
+const params = new URLSearchParams(location.search);
+const AUTOPLAY = params.get("auto") === "1";
+
+// Seeded RNG so a recorded run is reproducible frame for frame.
+let seed = 20261202;
+function rnd() { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }
+
+const state = {
+  t: 0, score: 0, lives: 3, timeLeft: 30, over: false,
+  basketX: W / 2, basketW: 110, stars: [], spawnIn: 0, flashes: []
+};
+
+function spawnStar() {
+  const golden = rnd() < 0.16;
+  state.stars.push({
+    x: 30 + rnd() * (W - 60), y: -20,
+    vy: 130 + rnd() * 90 + (30 - state.timeLeft) * 4,
+    r: golden ? 15 : 11, golden, spin: rnd() * Math.PI
+  });
+}
+
+function step(dt) {
+  if (state.over) return;
+  state.t += dt;
+  state.timeLeft = Math.max(0, state.timeLeft - dt);
+  if (state.timeLeft <= 0) { state.over = true; return; }
+
+  state.spawnIn -= dt;
+  if (state.spawnIn <= 0) { spawnStar(); state.spawnIn = 0.55 + rnd() * 0.5; }
+
+  if (AUTOPLAY) {
+    // Demo pilot: chase the lowest star, at a believable top speed.
+    let target = null;
+    for (const s of state.stars) if (!target || s.y > target.y) target = s;
+    if (target) {
+      const dx = target.x - state.basketX;
+      const maxMove = 460 * dt;
+      state.basketX += Math.max(-maxMove, Math.min(maxMove, dx));
+    }
+  } else if (keys.left) state.basketX -= 520 * dt;
+  else if (keys.right) state.basketX += 520 * dt;
+  state.basketX = Math.max(state.basketW / 2, Math.min(W - state.basketW / 2, state.basketX));
+
+  const basketY = H - 46;
+  for (const s of state.stars) {
+    s.y += s.vy * dt; s.spin += dt * 2;
+    if (!s.done && s.y + s.r >= basketY && s.y - s.r <= basketY + 16 &&
+        Math.abs(s.x - state.basketX) <= state.basketW / 2 + s.r * 0.4) {
+      s.done = true;
+      const pts = s.golden ? 30 : 10;
+      state.score += pts;
+      state.flashes.push({ x: s.x, y: basketY - 14, text: "+" + pts, life: 0.7 });
+    } else if (!s.done && s.y - s.r > H) {
+      s.done = true;
+      state.lives -= 1;
+      state.flashes.push({ x: s.x, y: H - 70, text: "MISS", life: 0.7 });
+      if (state.lives <= 0) state.over = true;
+    }
+  }
+  state.stars = state.stars.filter(s => !s.done);
+  for (const f of state.flashes) { f.life -= dt; f.y -= 26 * dt; }
+  state.flashes = state.flashes.filter(f => f.life > 0);
+}
+
+function drawStar(x, y, r, rot, fill) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.fillStyle = fill; ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rad = i % 2 ? r * 0.45 : r, a = (Math.PI / 5) * i - Math.PI / 2;
+    ctx[i ? "lineTo" : "moveTo"](Math.cos(a) * rad, Math.sin(a) * rad);
+  }
+  ctx.closePath(); ctx.fill(); ctx.restore();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "rgba(255,255,255,0.5)";
+  for (let i = 0; i < 40; i++) ctx.fillRect((i * 173) % W, (i * 97) % H, 2, 2);
+
+  for (const s of state.stars) drawStar(s.x, s.y, s.r, s.spin, s.golden ? "#ffd23f" : "#9fd8ff");
+
+  const bx = state.basketX - state.basketW / 2, by = H - 46;
+  ctx.fillStyle = "#ff7a59"; ctx.beginPath();
+  ctx.moveTo(bx, by); ctx.lineTo(bx + state.basketW, by);
+  ctx.lineTo(bx + state.basketW - 14, by + 26); ctx.lineTo(bx + 14, by + 26);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#c94f30"; ctx.fillRect(bx - 4, by - 6, state.basketW + 8, 8);
+
+  ctx.font = "bold 26px system-ui, sans-serif"; ctx.fillStyle = "#fff";
+  ctx.textAlign = "left"; ctx.fillText("Score " + state.score, 18, 36);
+  ctx.textAlign = "right"; ctx.fillText("Time " + Math.ceil(state.timeLeft), W - 18, 36);
+  ctx.textAlign = "center";
+  ctx.fillText("♥".repeat(Math.max(0, state.lives)), W / 2, 36);
+
+  ctx.font = "bold 20px system-ui, sans-serif";
+  for (const f of state.flashes) {
+    ctx.fillStyle = f.text === "MISS" ? "#ff6b6b" : "#ffe066";
+    ctx.fillText(f.text, f.x, f.y);
+  }
+
+  if (state.over) {
+    ctx.fillStyle = "rgba(5,8,20,0.72)"; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#fff"; ctx.font = "bold 44px system-ui, sans-serif";
+    ctx.fillText("Round over — " + state.score + " points", W / 2, H / 2 - 8);
+    ctx.font = "20px system-ui, sans-serif"; ctx.fillStyle = "#aebadd";
+    ctx.fillText("Built from one prompt. Come build on make.fun", W / 2, H / 2 + 30);
+  }
+}
+
+const keys = { left: false, right: false };
+addEventListener("keydown", e => {
+  if (e.key === "ArrowLeft") keys.left = true;
+  if (e.key === "ArrowRight") keys.right = true;
+});
+addEventListener("keyup", e => {
+  if (e.key === "ArrowLeft") keys.left = false;
+  if (e.key === "ArrowRight") keys.right = false;
+});
+canvas.addEventListener("mousemove", e => {
+  const r = canvas.getBoundingClientRect();
+  state.basketX = (e.clientX - r.left) * (W / r.width);
+});
+
+// Deterministic seek for recording: advance in fixed 1/60 steps, then draw.
+let simMs = 0;
+window.__seek = ms => {
+  while (simMs < ms) { step(1 / 60); simMs += 1000 / 60; }
+  draw();
+  return { score: state.score, lives: state.lives, over: state.over };
+};
+
+if (!AUTOPLAY) {
+  let last = performance.now();
+  const loop = now => { step(Math.min(0.05, (now - last) / 1000)); last = now; draw(); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+} else {
+  draw();
+}
+</script>
+</body>
+</html>
